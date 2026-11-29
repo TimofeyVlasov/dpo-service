@@ -28,16 +28,34 @@ def fetch_dictionary(
     base_url: str,
     timeout: float,
     *,
+    login: str = "",
+    password: str | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> dict[str, SkillInfo]:
-    url = f"{base_url.rstrip('/')}/profile/getAccType"
+    base_url = base_url.rstrip("/")
 
     try:
         with httpx.Client(timeout=timeout, transport=transport) as client:
-            response = client.get(url)
+            if login or password:
+                if not login or not password:
+                    raise DictionaryUnavailable(
+                        "для входа в сервис аккредитации нужны логин и пароль"
+                    )
+
+                login_response = client.post(
+                    f"{base_url}/auth/login",
+                    json={"login": login, "password": password},
+                )
+                if login_response.status_code != 200:
+                    raise DictionaryUnavailable(
+                        "не удалось войти в сервис аккредитации"
+                    )
+
+            response = client.get(f"{base_url}/profile/getAccType")
     except httpx.RequestError as error:
         raise DictionaryUnavailable("не удалось связаться со справочником") from error
-
+    if response.status_code in (401, 403):
+        raise DictionaryUnavailable("ДПО не получил доступ к справочнику")
     if response.status_code == 429 or response.status_code >= 500:
         raise DictionaryUnavailable("сервис справочника временно недоступен")
     if response.status_code != 200:
@@ -74,4 +92,10 @@ def get_dictionary() -> dict[str, SkillInfo]:
     if base_url is None:
         return DICTIONARY.copy()
 
-    return fetch_dictionary(str(base_url), settings.accreditation_timeout)
+    password = settings.accreditation_password
+    return fetch_dictionary(
+        str(base_url),
+        settings.accreditation_timeout,
+        login=settings.accreditation_login,
+        password=password.get_secret_value() if password is not None else None,
+    )
