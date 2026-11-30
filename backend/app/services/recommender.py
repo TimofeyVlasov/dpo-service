@@ -3,63 +3,105 @@ from sqlalchemy.orm import Session
 
 from app.models import Course, Recommendation, RecommendationItem
 from app.schemas.profile import Preferences, Profile
-from app.services.course_provider import load_candidates
 from app.services import dictionary_client
-from app.services.matching import compute_gaps, pick_set
+from app.services.course_provider import load_candidates
+from app.services.matching import Weights, compute_gaps, pick_set
 from app.services.rationale import explain
 
-WEEKS_HORIZON = 12   # на сколько недель вперёд планируем обучение
-MAX_COURSES = 3 # максимум курсов в подборе
+WEEKS_HORIZON = 12
+MAX_COURSES = 3
+GROWTH_STEPS = (40, 70, 90)
+
+
+def build_growth_targets(
+    levels: dict[str, int], targets: dict[str, int]
+) -> dict[str, int]:
+    """Находит следующую ступень по каждому учитываемому навыку."""
+    result: dict[str, int] = {}
+
+    for skill, level in levels.items():
+        baseline = max(level, targets[skill])
+        next_step = next((step for step in GROWTH_STEPS if step > baseline), None)
+
+        if next_step is not None:
+            result[skill] = next_step
+
+    return result
 
 
 def recommend(db: Session, profile: Profile, prefs: Preferences) -> Recommendation:
-    """Собирает всё вместе: профиль + справочник + курсы из базы -> подбор -> сохранение."""
+    """Выбирает режим, подбирает курсы и сохраняет рекомендацию."""
     dictionary = dictionary_client.get_dictionary()
     levels: dict[str, int] = {}
     targets: dict[str, int] = {}
     importance: dict[str, int] = {}
-    for s in profile.skills:
-        info = dictionary.get(s.skill)
+
+    for skill in profile.skills:
+        info = dictionary.get(skill.skill)
         if info is None or info.direction != profile.direction:
             continue
 
-        levels[s.skill] = s.level
-        targets[s.skill] = max(s.target, info.target)
-        importance[s.skill] = info.importance
+        levels[skill.skill] = skill.level
+        targets[skill.skill] = max(skill.target, info.target)
+        importance[skill.skill] = info.importance
 
-    gaps = compute_gaps(levels, targets, importance) # расчет пробелов
-    candidates = load_candidates(db, profile.direction, set(gaps), prefs) # вызов прокладки: достаем из базы курсы по навыкам с пробелом, с учетом бюджета и языка
+    mode = "gaps"
+    weights = Weights()
+    gaps = compute_gaps(levels, targets, importance, weights.min_gap)
+
+    if not gaps:
+        growth_targets = build_growth_targets(levels, targets)
+
+        if growth_targets:
+            mode = "growth"
+            targets = growth_targets
+            weights = Weights(min_gap=1)
+            gaps = compute_gaps(levels, targets, importance, weights.min_gap)
+
+    candidates = load_candidates(db, profile.direction, set(gaps), prefs) if gaps else []
     hours_limit = prefs.hours_per_week * WEEKS_HORIZON if prefs.hours_per_week else None
 
     picks = pick_set(
-        candidates, levels, targets, importance,
-        max_courses=MAX_COURSES, hours_limit=hours_limit,
+        candidates,
+        levels,
+        targets,
+        importance,
+        w=weights,
+        max_courses=MAX_COURSES,
+        hours_limit=hours_limit,
+        require_coverage=mode == "growth",
     )
 
-    # пояснения: названия выбранных курсов -> один запрос к нейросети на весь набор
-    ids = [int(p.course.id) for p in picks]
+    ids = [int(pick.course.id) for pick in picks]
     titles = {
-        str(c.id): c.title
-        for c in db.scalars(select(Course).where(Course.id.in_(ids)))
-    }
-    texts = explain(picks, titles, gaps, known_skills=set(dictionary))
+        str(course.id): course.title
+        for course in db.scalars(select(Course).where(Course.id.in_(ids)))
+    } if ids else {}
+
+    texts = explain(
+        picks,
+        titles,
+        gaps,
+        known_skills=set(dictionary),
+        growth=mode == "growth",
+    )
 
     recommendation = Recommendation(
         user_id=profile.user_id,
-        mode="gaps",
+        mode=mode,
         direction=profile.direction,
         profile_snapshot=profile.model_dump(),
-        total_contribution=sum(p.contribution for p in picks),
+        total_contribution=sum(pick.contribution for pick in picks),
         items=[
             RecommendationItem(
-                course_id=int(p.course.id),
-                rank=i,
-                label="best" if i == 1 else "extra",
-                contribution=p.contribution,
-                score=p.score,
-                rationale=texts[i - 1],
+                course_id=int(pick.course.id),
+                rank=rank,
+                label="best" if rank == 1 else "extra",
+                contribution=pick.contribution,
+                score=pick.score,
+                rationale=texts[rank - 1],
             )
-            for i, p in enumerate(picks, start=1)
+            for rank, pick in enumerate(picks, start=1)
         ],
     )
     db.add(recommendation)

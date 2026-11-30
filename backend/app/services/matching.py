@@ -142,8 +142,10 @@ def pick_set(
     w: Weights = Weights(),
     max_courses: int = 3,
     hours_limit: float | None = None,
+    *,
+    require_coverage: bool = False,
 ) -> list[Pick]:
-    """Жадный подбор набора: берём лучший курс, «засчитываем» его и пересчитываем пробелы."""
+    """Подбирает курсы по очереди и пересчитывает оставшиеся пробелы."""
     current = dict(levels)
     original = compute_gaps(levels, targets, importance, w.min_gap)
     gaps = dict(original)
@@ -153,22 +155,31 @@ def pick_set(
 
     while gaps and len(chosen) < max_courses:
         best: tuple[float, CourseData] | None = None
+
         for course in courses:
             if course.id in used:
                 continue
             if hours_limit is not None and hours + (course.duration_h or 0) > hours_limit:
                 continue
+            if require_coverage and coverage(course, gaps) <= 0:
+                continue
+
             score = relevance(course, gaps, w)
             if score > 0 and (best is None or score > best[0]):
                 best = (score, course)
+
         if best is None:
             break
+
         score, course = best
         chosen.append(Pick(course, score, contribution(course, current, original)))
         used.add(course.id)
         hours += course.duration_h or 0
+
         for r in course.ranges:
             if r.skill in current and r.skill in targets:
                 current[r.skill] = max(current[r.skill], min(r.to_level, targets[r.skill]))
+
         gaps = compute_gaps(current, targets, importance, w.min_gap)
+
     return chosen

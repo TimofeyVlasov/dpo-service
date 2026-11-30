@@ -81,11 +81,12 @@ def test_single_gap_gives_one_course(db):
     assert rec.total_contribution == approx(0.857, abs=1e-3)
 
 
-def test_no_gaps_gives_empty_recommendation(db):
+def test_no_gaps_gives_growth_recommendation(db):
     rec = recommend(db, get_profile("demo-strong"), Preferences())
-    assert rec.items == []
-    assert rec.total_contribution == 0
 
+    assert rec.mode == "growth"
+    assert set(external_ids(rec)) == {"ex-008", "ex-011"}
+    assert all(item.contribution > 0 for item in rec.items)
 
 def test_unknown_skill_is_ignored(db):
     profile = Profile(
@@ -199,7 +200,7 @@ def use_remote_profile(monkeypatch, use_remote_dictionary):
 
 @pytest.mark.parametrize(
     "level, wrapped, expected_count",
-    [(35, False, 1), (35, True, 1), (70, False, 0)],
+    [(35, False, 1), (35, True, 1), (70, False, 1)],
 )
 def test_endpoint_uses_remote_level(
     client, engine, use_remote_profile, level, wrapped, expected_count
@@ -219,6 +220,7 @@ def test_endpoint_uses_remote_level(
 
     assert response.status_code == 200
     data = response.json()
+    assert data["mode"] == ("growth" if level == 70 else "gaps")
     assert len(data["courses"]) == expected_count
     assert requests == [("GET", f"/dpo/{REMOTE_USER}/latest")]
 
@@ -290,3 +292,71 @@ def test_endpoint_uses_target_from_remote_dictionary(
     assert response.status_code == 200
     assert response.json()["courses"]
     assert "нужно 85" in fake_llm.calls[0]["user"]
+
+def sql_profile(level: int, target: int) -> Profile:
+    return Profile(
+        user_id="demo-growth-sql",
+        direction="BACKEND",
+        skills=[SkillLevel(skill="SQL", level=level, target=target)],
+    )
+
+
+@pytest.mark.parametrize(
+    "level, expected_mode, expected_target",
+    [(65, "gaps", 70), (66, "growth", 90), (89, "growth", 90)],
+)
+def test_recommendation_uses_expected_target(
+    db, fake_llm, level, expected_mode, expected_target
+):
+    rec = recommend(db, sql_profile(level, 70), Preferences())
+
+    assert rec.mode == expected_mode
+    assert rec.items
+    assert f"сейчас {level}, нужно {expected_target}" in fake_llm.calls[0]["user"]
+
+
+@pytest.mark.parametrize("level, target", [(90, 90), (97, 100)])
+def test_top_stage_without_gaps_gives_empty_recommendation(db, fake_llm, level, target):
+    rec = recommend(db, sql_profile(level, target), Preferences())
+
+    assert rec.items == []
+    assert rec.total_contribution == 0
+    assert fake_llm.calls == []
+
+
+def test_expert_goal_with_gap_stays_in_gaps_mode(db, fake_llm):
+    rec = recommend(db, sql_profile(92, 100), Preferences())
+
+    assert rec.mode == "gaps"
+    assert rec.items
+    assert "сейчас 92, нужно 100" in fake_llm.calls[0]["user"]
+
+
+def test_growth_excludes_course_that_adds_no_progress(db, fake_llm):
+    db.execute(
+        update(Course)
+        .where(Course.external_id != "ex-002")
+        .values(status="archived")
+    )
+    db.commit()
+
+    rec = recommend(db, sql_profile(75, 70), Preferences())
+
+    assert rec.mode == "growth"
+    assert rec.items == []
+    assert fake_llm.calls == []
+
+
+def test_endpoint_returns_growth_mode(client, fake_llm):
+    load_catalog(client)
+
+    response = client.post("/recommendations", json={"user_id": "demo-strong"})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["mode"] == "growth"
+    assert data["courses"]
+    assert all(
+        "пути до целей роста" in course["rationale"]
+        for course in data["courses"]
+    )

@@ -49,40 +49,62 @@ def collect_facts(
     return result
 
 
-def template_text(f: Facts) -> str:
-    """Запасное пояснение без нейросети: собирается из тех же цифр."""
-    text = f"Закрывает около {round(f.contribution * 100)}% ваших пробелов."
+def template_text(f: Facts, *, growth: bool = False) -> str:
+    """Готовит запасное пояснение из рассчитанных данных."""
+    share = round(f.contribution * 100)
+
+    if growth:
+        text = f"Покрывает около {share}% пути до целей роста."
+    else:
+        text = f"Закрывает около {share}% ваших пробелов."
+
     if f.steps:
         parts = ", ".join(
-            f"{s['skill']} (сейчас {s['now']}, цель {s['target']}, "
-            f"курс ведёт с {s['from']} до {s['to']})"
-            for s in f.steps
+            f"{step['skill']} (сейчас {step['now']}, цель {step['target']}, "
+            f"курс ведёт с {step['from']} до {step['to']})"
+            for step in f.steps
         )
         text += f" Навыки: {parts}."
+
     return text
 
 
-def build_prompt(facts: list[Facts]) -> tuple[str, str]:
-    """Возвращает (правила для нейросети, факты по курсам)."""
+def build_prompt(
+    facts: list[Facts], *, growth: bool = False
+) -> tuple[str, str]:
+    """Готовит инструкцию и факты для GigaChat."""
+    if growth:
+        task = "Объясни, как курс поможет приблизиться к следующей ступени навыка."
+    else:
+        task = "Объясни, какой пробел закрывает курс и чем это полезно."
+
     system = (
         "Ты помощник, который объясняет сотруднику, почему ему рекомендованы курсы. "
-        "Для каждого курса напиши одно или два коротких предложения по-русски: "
-        "какой пробел он закрывает и чем это полезно.\n"
+        "Для каждого курса напиши одно или два коротких предложения по-русски. "
+        f"{task}\n"
         "Используй только факты из запроса. Не придумывай навыки, цифры и свойства курса, "
-        "не упоминай навыки, которых нет в описании этого курса.\n"
+        "не упоминай навыки, которых нет в данных этого курса.\n"
         'Ответь только JSON без пояснений: {"items": [{"n": 1, "text": "..."}]}, '
         "где n это номер курса из запроса."
     )
+
     lines = []
-    for n, f in enumerate(facts, start=1):
-        lines.append(
-            f"Курс {n}: «{f.title}». Закрывает около {round(f.contribution * 100)}% пробелов."
-        )
-        for s in f.steps:
+    for number, fact in enumerate(facts, start=1):
+        share = round(fact.contribution * 100)
+
+        if growth:
+            summary = f"Покрывает около {share}% пути до целей роста."
+        else:
+            summary = f"Закрывает около {share}% пробелов."
+
+        lines.append(f"Курс {number}: «{fact.title}». {summary}")
+
+        for step in fact.steps:
             lines.append(
-                f"  - {s['skill']}: у человека сейчас {s['now']}, нужно {s['target']}; "
-                f"курс ведёт с {s['from']} до {s['to']}"
+                f"  - {step['skill']}: у человека сейчас {step['now']}, "
+                f"нужно {step['target']}; курс ведёт с {step['from']} до {step['to']}"
             )
+
     return system, "\n".join(lines)
 
 
@@ -136,6 +158,7 @@ def explain(
     gaps: dict[str, Gap],
     *,
     known_skills: set[str] | None = None,
+    growth: bool = False,
 ) -> list[str]:
     """Возвращает по одному пояснению на курс в порядке подбора."""
     if not picks:
@@ -145,9 +168,9 @@ def explain(
         known_skills = set(dictionary_client.get_dictionary())
 
     facts = collect_facts(picks, titles, gaps)
-    fallback = [template_text(fact) for fact in facts]
+    fallback = [template_text(fact, growth=growth) for fact in facts]
 
-    system, user = build_prompt(facts)
+    system, user = build_prompt(facts, growth=growth)
     try:
         answer = get_llm().complete(user, system, temperature=0.3, max_tokens=800)
     except LLMUnavailable as error:
