@@ -1,6 +1,7 @@
 from app.models.course import Course, CourseCompetency
 from app.models.markup import MarkupSuggestion
 from app.models.recommendation import Recommendation, RecommendationItem
+from app.models.enrollment import Enrollment
 
 __all__ = [
     "Course",
@@ -8,4 +9,5 @@ __all__ = [
     "MarkupSuggestion",
     "Recommendation",
     "RecommendationItem",
+    "Enrollment",
 ]
