@@ -131,14 +131,18 @@ def engine():
 
 
 @pytest.fixture
-def client(engine):
+def client(engine, as_identity):
     def override_get_db():
         with Session(engine) as session:
             yield session
 
+    as_identity("test-methodist", "methodist")
     fastapi_app.dependency_overrides[get_db] = override_get_db
-    yield TestClient(fastapi_app)
-    fastapi_app.dependency_overrides.clear()
+    try:
+        with TestClient(fastapi_app) as client:
+            yield client
+    finally:
+        fastapi_app.dependency_overrides.pop(get_db, None)
 
 
 def load_catalog(client) -> None:
@@ -149,24 +153,25 @@ def load_catalog(client) -> None:
         assert client.post(f"/admin/courses/{item['id']}/publish").status_code == 200
 
 
-BODY = {
-    "user_id": "demo-weak",
-    "preferences": {"max_price": 5000, "languages": ["ru"], "hours_per_week": 8},
+PREFERENCES = {
+    "max_price": 5000,
+    "languages": ["ru"],
+    "hours_per_week": 8,
 }
 
 
-def test_endpoint_returns_llm_rationale(client, fake_llm):
+def test_endpoint_returns_llm_rationale(client, fake_llm, post_as_employee):
     load_catalog(client)
     fake_llm.answers = [answer("Первое.", "Второе.", "Третье.")]
-    data = client.post("/recommendations", json=BODY).json()
+    data = post_as_employee("demo-weak", PREFERENCES).json()
     assert [c["rationale"] for c in data["courses"]] == ["Первое.", "Второе.", "Третье."]
     assert len(fake_llm.calls) == 1  # один запрос на весь набор
 
 
-def test_endpoint_works_when_llm_is_down(client, fake_llm):
+def test_endpoint_works_when_llm_is_down(client, fake_llm, post_as_employee):
     load_catalog(client)
     fake_llm.answers = [LLMUnavailable("нет сети")]
-    response = client.post("/recommendations", json=BODY)
+    response = post_as_employee("demo-weak", PREFERENCES)
     assert response.status_code == 200
     courses = response.json()["courses"]
     assert len(courses) == 3

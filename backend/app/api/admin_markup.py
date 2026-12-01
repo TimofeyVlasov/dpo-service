@@ -7,8 +7,13 @@ from app.core.database import get_db
 from app.schemas.markup import AcceptIn, SuggestionOut
 from app.services import catalog, dictionary_client, markup
 from app.services.llm import LLMUnavailable
+from app.core.access import require_methodist
 
-router = APIRouter(prefix="/admin", tags=["admin: markup"])
+router = APIRouter(
+    prefix="/admin",
+    tags=["admin: markup"],
+    dependencies=[Depends(require_methodist)],
+)
 
 
 @router.post(

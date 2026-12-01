@@ -113,14 +113,18 @@ def test_recommendation_is_saved_with_snapshot(db):
 
 
 @pytest.fixture
-def client(engine):
+def client(engine, as_identity):
     def override_get_db():
         with Session(engine) as session:
             yield session
 
+    as_identity("test-methodist", "methodist")
     fastapi_app.dependency_overrides[get_db] = override_get_db
-    yield TestClient(fastapi_app)
-    fastapi_app.dependency_overrides.clear()
+    try:
+        with TestClient(fastapi_app) as client:
+            yield client
+    finally:
+        fastapi_app.dependency_overrides.pop(get_db, None)
 
 
 def load_catalog(client) -> None:
@@ -132,13 +136,10 @@ def load_catalog(client) -> None:
         assert client.post(f"/admin/courses/{item['id']}/publish").status_code == 200
 
 
-def test_endpoint_returns_recommendation(client):
+def test_endpoint_returns_recommendation(client, post_as_employee):
     load_catalog(client)
-    body = {
-        "user_id": "demo-weak",
-        "preferences": {"max_price": 5000, "languages": ["ru"], "hours_per_week": 8},
-    }
-    response = client.post("/recommendations", json=body)
+    preferences = {"max_price": 5000, "languages": ["ru"], "hours_per_week": 8}
+    response = post_as_employee("demo-weak", preferences)
     assert response.status_code == 200
     data = response.json()
     assert data["user_id"] == "demo-weak"
@@ -153,8 +154,8 @@ def test_endpoint_returns_recommendation(client):
     assert first["contribution"] == approx(0.341, abs=1e-3)
 
 
-def test_endpoint_unknown_user_returns_404(client):
-    response = client.post("/recommendations", json={"user_id": "nobody"})
+def test_endpoint_unknown_user_returns_404(post_as_employee):
+    response = post_as_employee("nobody")
     assert response.status_code == 404
 
 REMOTE_USER = "10000000-0000-4000-8000-000000000001"
@@ -203,7 +204,7 @@ def use_remote_profile(monkeypatch, use_remote_dictionary):
     [(35, False, 1), (35, True, 1), (70, False, 1)],
 )
 def test_endpoint_uses_remote_level(
-    client, engine, use_remote_profile, level, wrapped, expected_count
+    client, engine, use_remote_profile, post_as_employee, level, wrapped, expected_count
 ):
     load_catalog(client)
     requests = []
@@ -216,7 +217,7 @@ def test_endpoint_uses_remote_level(
         return httpx.Response(200, json=payload)
 
     use_remote_profile(handler)
-    response = client.post("/recommendations", json={"user_id": REMOTE_USER})
+    response = post_as_employee(REMOTE_USER)
 
     assert response.status_code == 200
     data = response.json()
@@ -239,47 +240,47 @@ def test_endpoint_uses_remote_level(
     [(204, 404), (404, 404), (500, 503)],
 )
 def test_endpoint_handles_remote_status(
-    client, use_remote_profile, remote_status, expected_status
+    post_as_employee, use_remote_profile, remote_status, expected_status
 ):
     use_remote_profile(lambda request: httpx.Response(remote_status))
 
-    response = client.post("/recommendations", json={"user_id": REMOTE_USER})
+    response = post_as_employee(REMOTE_USER)
 
     assert response.status_code == expected_status
 
 
-def test_endpoint_handles_profile_timeout(client, use_remote_profile):
+def test_endpoint_handles_profile_timeout(post_as_employee, use_remote_profile):
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("сервис не ответил", request=request)
 
     use_remote_profile(handler)
 
-    response = client.post("/recommendations", json={"user_id": REMOTE_USER})
+    response = post_as_employee(REMOTE_USER)
 
     assert response.status_code == 503
 
 
-def test_endpoint_rejects_invalid_profile(client, use_remote_profile):
+def test_endpoint_rejects_invalid_profile(post_as_employee, use_remote_profile):
     use_remote_profile(
         lambda request: httpx.Response(200, json=remote_profile_body(120))
     )
 
-    response = client.post("/recommendations", json={"user_id": REMOTE_USER})
+    response = post_as_employee(REMOTE_USER)
 
     assert response.status_code == 502
 
 
-def test_endpoint_rejects_profile_of_other_user(client, use_remote_profile):
+def test_endpoint_rejects_profile_of_other_user(post_as_employee, use_remote_profile):
     payload = remote_profile_body(35)
     payload["userId"] = "10000000-0000-4000-8000-000000000002"
     use_remote_profile(lambda request: httpx.Response(200, json=payload))
 
-    response = client.post("/recommendations", json={"user_id": REMOTE_USER})
+    response = post_as_employee(REMOTE_USER)
 
     assert response.status_code == 502
 
 def test_endpoint_uses_target_from_remote_dictionary(
-    client, use_remote_profile, fake_llm
+    client, use_remote_profile, fake_llm, post_as_employee
 ):
     load_catalog(client)
     use_remote_profile(
@@ -287,7 +288,7 @@ def test_endpoint_uses_target_from_remote_dictionary(
         dictionary_target=85,
     )
 
-    response = client.post("/recommendations", json={"user_id": REMOTE_USER})
+    response = post_as_employee(REMOTE_USER)
 
     assert response.status_code == 200
     assert response.json()["courses"]
@@ -347,10 +348,10 @@ def test_growth_excludes_course_that_adds_no_progress(db, fake_llm):
     assert fake_llm.calls == []
 
 
-def test_endpoint_returns_growth_mode(client, fake_llm):
+def test_endpoint_returns_growth_mode(client, post_as_employee):
     load_catalog(client)
 
-    response = client.post("/recommendations", json={"user_id": "demo-strong"})
+    response = post_as_employee("demo-strong")
 
     assert response.status_code == 200
     data = response.json()

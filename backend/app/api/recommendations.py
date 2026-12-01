@@ -4,6 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.access import require_employee
+from app.services.auth_client import Identity
 from app.models import Recommendation
 from app.schemas.recommendation import CourseOut, RecommendationOut, RecommendationRequest
 from app.services import dictionary_client, profile_client
@@ -39,10 +41,14 @@ def to_out(rec: Recommendation) -> RecommendationOut:
 
 
 @router.post("", response_model=RecommendationOut)
-def create_recommendation(body: RecommendationRequest, db: Session = Depends(get_db)):
-    """Получает профиль, подбирает курсы и сохраняет рекомендацию."""
+def create_recommendation(
+    body: RecommendationRequest,
+    user: Identity = Depends(require_employee),
+    db: Session = Depends(get_db),
+):
+    """Подбирает курсы для вошедшего сотрудника."""
     try:
-        profile = profile_client.get_profile(body.user_id)
+        profile = profile_client.get_profile(user.user_id)
     except profile_client.ProfileNotFound:
         raise HTTPException(status_code=404, detail="Профиль не найден")
     except profile_client.ProfileUnavailable:

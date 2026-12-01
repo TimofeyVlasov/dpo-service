@@ -40,14 +40,18 @@ def engine():
 
 
 @pytest.fixture
-def client(engine):
+def client(engine, as_identity):
     def override_get_db():
         with Session(engine) as session:
             yield session
 
+    as_identity("test-methodist", "methodist")
     fastapi_app.dependency_overrides[get_db] = override_get_db
-    yield TestClient(fastapi_app)
-    fastapi_app.dependency_overrides.clear()
+    try:
+        with TestClient(fastapi_app) as client:
+            yield client
+    finally:
+        fastapi_app.dependency_overrides.pop(get_db, None)
 
 
 @pytest.fixture

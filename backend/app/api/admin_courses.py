@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
+from app.core.access import require_methodist
 
 from app.core.database import get_db
 from app.schemas.course import (
@@ -15,7 +16,11 @@ from app.schemas.course import (
 from app.services import catalog
 from app.services.importer import import_courses
 
-router = APIRouter(prefix="/admin/courses", tags=["admin: courses"])
+router = APIRouter(
+    prefix="/admin/courses",
+    tags=["admin: courses"],
+    dependencies=[Depends(require_methodist)],
+)
 
 
 # ручка импорта

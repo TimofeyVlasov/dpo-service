@@ -8,6 +8,9 @@ from functools import partial
 import httpx
 
 from app.services import dictionary_client
+from app.core.access import get_current_user
+from app.main import app as fastapi_app
+from app.services.auth_client import Identity
 
 
 class FakeLLM:
@@ -59,3 +62,27 @@ def use_remote_dictionary(monkeypatch, use_demo_profiles_by_default):
         )
 
     return setup
+
+@pytest.fixture
+def as_identity(monkeypatch):
+    def set_identity(user_id: str, role: str) -> None:
+        def current_user() -> Identity:
+            return Identity(user_id=user_id, role=role)
+
+        monkeypatch.setitem(
+            fastapi_app.dependency_overrides,
+            get_current_user,
+            current_user,
+        )
+
+    return set_identity
+
+
+@pytest.fixture
+def post_as_employee(client, as_identity):
+    def post(user_id: str, preferences: dict | None = None):
+        as_identity(user_id, "user")
+        body = {} if preferences is None else {"preferences": preferences}
+        return client.post("/recommendations", json=body)
+
+    return post

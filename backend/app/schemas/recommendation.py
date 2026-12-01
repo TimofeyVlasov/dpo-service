@@ -1,12 +1,13 @@
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.profile import Preferences
 
-class RecommendationRequest(BaseModel): # Запрос на подбор
-    user_id: str # что за человек
-    preferences: Preferences = Preferences() # какие у него пожелания
+class RecommendationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    preferences: Preferences = Field(default_factory=Preferences)
 
 class CourseOut(BaseModel): # Один курс в ответе. То, что нужно показать в карточке
     rank: int # место курса в подборе
