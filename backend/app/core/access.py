@@ -46,3 +46,8 @@ def require_methodist(user: Identity = Depends(get_current_user)) -> Identity:
     if user.role != "methodist":
         raise HTTPException(status_code=403, detail="Действие доступно методисту")
     return user
+
+def require_hr(user: Identity = Depends(get_current_user)) -> Identity:
+    if user.role != "hr":
+        raise HTTPException(status_code=403, detail="Отчёт доступен HR")
+    return user
