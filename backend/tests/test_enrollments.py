@@ -8,6 +8,15 @@ from app.core.database import Base, get_db
 from app.main import app
 from app.models import Course, Recommendation, RecommendationItem
 
+from datetime import datetime, timedelta, timezone
+from functools import partial
+
+import httpx
+
+from app.core.config import settings
+from app.models import CourseCompetency
+from app.services import profile_client
+
 EMPLOYEE = "test-employee"
 OTHER_EMPLOYEE = "other-employee"
 
@@ -188,3 +197,122 @@ def test_hr_cannot_use_employee_enrollments_route(client, as_identity):
     as_identity("test-hr", "hr")
 
     assert client.get("/enrollments").status_code == 403
+
+REASSESSMENT_USER = "63559e68-59d5-4610-b13c-baf7a14f7256"
+
+
+@pytest.mark.parametrize(
+    ("attempt_offset", "rating", "expected_status", "expected_delta"),
+    [
+        (timedelta(minutes=1), 65, "ready", 25),
+        (timedelta(minutes=1), 40, "ready", 0),
+        (timedelta(minutes=1), 30, "ready", -10),
+        (timedelta(0), 65, "awaiting_retest", None),
+        (timedelta(minutes=-1), 65, "awaiting_retest", None),
+        (None, 100, "awaiting_retest", None),
+    ],
+)
+def test_reassessment_requires_a_test_after_completion(
+    client, data, engine, as_identity, monkeypatch,
+    attempt_offset, rating, expected_status, expected_delta,
+):
+    as_identity(REASSESSMENT_USER, "user")
+    with Session(engine) as db:
+        rec = db.get(Recommendation, data["first"])
+        rec.user_id = REASSESSMENT_USER
+        rec.profile_snapshot = {
+            "user_id": REASSESSMENT_USER,
+            "direction": "BACKEND",
+            "skills": [{"skill": "SQL", "level": 40, "target": 70}],
+        }
+        db.add(
+            CourseCompetency(
+                course_id=data["course"],
+                skill_code="SQL",
+                from_level=40,
+                to_level=80,
+            )
+        )
+        db.commit()
+
+    created = enroll(client, data)
+    assert created.status_code == 201
+    enrollment_id = created.json()["id"]
+    path = f"/enrollments/{enrollment_id}"
+
+    started = client.patch(f"{path}/status", json={"status": "in_progress"})
+    assert started.status_code == 200
+    completed = client.patch(f"{path}/status", json={"status": "completed"})
+    assert completed.status_code == 200
+    completed_at = datetime.fromisoformat(completed.json()["completed_at"])
+    if completed_at.tzinfo is None:
+        completed_at = completed_at.replace(tzinfo=timezone.utc)
+
+    old = (completed_at - timedelta(days=1)).isoformat()
+    if attempt_offset is None:
+        attempts = [{"finished_at": None}]
+    else:
+        attempts = [
+            {"finished_at": old},
+            {"finished_at": (completed_at + attempt_offset).isoformat()},
+            {"finished_at": None},
+        ]
+
+    def handle(request):
+        assert request.method == "GET"
+        assert request.url.path == f"/dpo/{REASSESSMENT_USER}/latest"
+        return httpx.Response(
+            200,
+            json={
+                "userId": REASSESSMENT_USER,
+                "area": "Backend",
+                "competencies": [
+                    {
+                        "direction": "BACKEND",
+                        "skill": "SQL",
+                        "rating": rating,
+                        "target": 70,
+                        "last_attempts": attempts,
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(
+        settings, "accreditation_base_url", "http://accreditation.test"
+    )
+    monkeypatch.setattr(
+        profile_client,
+        "fetch_profile",
+        partial(profile_client.fetch_profile, transport=httpx.MockTransport(handle)),
+    )
+
+    response = client.get(f"{path}/reassessment")
+    assert response.status_code == 200
+    result = response.json()
+    assert result["enrollment_id"] == enrollment_id
+    assert result["course_id"] == data["course"]
+
+    skill, = result["skills"]
+    assert skill["skill"] == "SQL"
+    assert skill["status"] == expected_status
+    assert skill["before_level"] == 40
+    assert skill["after_level"] == (rating if expected_status == "ready" else None)
+    assert skill["delta"] == expected_delta
+    if expected_status == "ready":
+        assert datetime.fromisoformat(skill["reassessed_at"]) == (
+            completed_at + attempt_offset
+        )
+    else:
+        assert skill["reassessed_at"] is None
+
+
+def test_reassessment_requires_own_completed_enrollment(client, data, as_identity):
+    created = enroll(client, data)
+    assert created.status_code == 201
+    path = f"/enrollments/{created.json()['id']}/reassessment"
+
+    assert client.get(path).status_code == 409
+
+    as_identity(OTHER_EMPLOYEE, "user")
+    assert client.get(path).status_code == 404

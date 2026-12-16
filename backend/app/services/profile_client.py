@@ -1,12 +1,13 @@
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
 from app.core.config import settings
 from app.schemas.profile import Profile, SkillLevel
 from app.services import profile_stub
 from app.services.profile_stub import ProfileNotFound
+
 
 
 class ProfileUnavailable(Exception):
@@ -16,12 +17,15 @@ class ProfileUnavailable(Exception):
 class InvalidProfileResponse(Exception):
     """Ответ сервиса аккредитации нельзя использовать."""
 
+class RemoteAttempt(BaseModel):
+    finished_at: AwareDatetime | None = None
 
 class RemoteSkill(BaseModel):
     skill: str = Field(min_length=1)
     rating: int = Field(strict=True, ge=0, le=100)
     target: int = Field(strict=True, ge=0, le=100)
     direction: str | None = None
+    last_attempts: list[RemoteAttempt] = Field(default_factory=list)
 
 
 class RemoteProfile(BaseModel):
@@ -54,7 +58,22 @@ def to_profile(data: RemoteProfile, requested_id: UUID) -> Profile:
             raise InvalidProfileResponse("пустой или повторяющийся код навыка")
 
         seen.add(code)
-        skills.append(SkillLevel(skill=code, level=item.rating, target=item.target))
+        latest_finished_at = max(
+            (
+                attempt.finished_at
+                for attempt in item.last_attempts
+                if attempt.finished_at is not None
+            ),
+            default=None,
+        )
+        skills.append(
+            SkillLevel(
+                skill=code,
+                level=item.rating,
+                target=item.target,
+                latest_finished_at=latest_finished_at,
+            )
+        )
 
     return Profile(user_id=str(data.userId), direction=direction, skills=skills)
 

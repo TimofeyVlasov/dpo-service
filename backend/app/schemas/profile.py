@@ -1,10 +1,11 @@
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 class SkillLevel(BaseModel): # Один навык человека, класс описывает 1 такую запись
     """Уровень человека по одному навыку (из профиля аккредитации)"""
     
     skill: str # код навыка, например PYTHON
     level: int = Field(ge=0, le=100) # уровень по навыку
     target: int = Field(ge=0, le=100) # целевой уровень по навыку (цель)
+    latest_finished_at: AwareDatetime | None = Field(default=None, exclude=True)
 
 class Profile(BaseModel): # Весь профиль человека
     """Профиль человека: направление и уровни по пройденным навыкам"""
